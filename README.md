@@ -134,7 +134,44 @@ assert clean[pk].n_unique() == clean.height, '정상 데이터에 PK 중복이 �
 | 총 환불액 | − 187,079,340원 |
 | **순수납액 = 순청구액** | **19,381,620,860원** |
 
-### 4.2 실제 함정: 조인 한 번에 매출이 3배가 됩니다
+### 4.2 직접 확인하기
+
+DB를 만들지 않아도 됩니다. 저장소를 받은 뒤 맨 위 폴더에서 실행하면 위의 대사 결과가 나옵니다.
+
+```bash
+pip install duckdb
+```
+
+```python
+import duckdb
+
+D = "Database/data/team3_medallion"
+print(duckdb.sql(f"""
+WITH pay AS (
+    SELECT encounter_id,
+           SUM(CASE WHEN transaction_type = 'PAYMENT' THEN amount ELSE 0 END) AS paid,
+           SUM(CASE WHEN transaction_type = 'REFUND'  THEN amount ELSE 0 END) AS refunded
+    FROM read_csv('{D}/payments.csv', nullstr='NULL') GROUP BY encounter_id
+), svc AS (
+    SELECT encounter_id, SUM(line_amount) AS service
+    FROM read_csv('{D}/encounter_services_part*.csv', nullstr='NULL') GROUP BY encounter_id
+)
+SELECT COUNT(*)                                                                AS encounters,
+       SUM(paid) - SUM(refunded)                                               AS net_paid,
+       SUM(net_charge)                                                         AS net_charge,
+       COUNT(*) FILTER (WHERE paid - refunded IS DISTINCT FROM net_charge)     AS payment_gap,
+       COUNT(*) FILTER (WHERE service IS DISTINCT FROM gross_charge)           AS service_gap
+FROM read_csv('{D}/encounters.csv', nullstr='NULL')
+LEFT JOIN pay USING (encounter_id)
+LEFT JOIN svc USING (encounter_id)
+"""))
+```
+
+| encounters | net_paid | net_charge | payment_gap | service_gap |
+| ---: | ---: | ---: | ---: | ---: |
+| 496,863 | 19,381,620,860 | 19,381,620,860 | 0 | 0 |
+
+### 4.3 실제 함정: 조인 한 번에 매출이 3배가 됩니다
 
 진료 1건에는 처방이 여러 줄, 결제도 여러 줄 붙습니다. 두 테이블을 바로 조인하면 결제가 처방 줄 수만큼 복제됩니다.
 
@@ -145,7 +182,7 @@ assert clean[pk].n_unique() == clean.height, '정상 데이터에 PK 중복이 �
 
 오류 메시지 없이 숫자만 3배가 되는 유형이라, 합산 순서를 Silver 뷰 구조로 고정했습니다.
 
-### 4.3 환불은 원결제까지 거슬러 올라갑니다
+### 4.4 환불은 원결제까지 거슬러 올라갑니다
 
 ```sql
 -- baek_silver_refund_links 의 판정 순서 (요약)
